@@ -13,7 +13,7 @@ bot:        [ja->en]: Hello, I've been looking forward to today's stream!
 - Broadcasters and moderators control it with chat commands
 - Keeps its Twitch login fresh automatically
 
-Full documentation, troubleshooting, and the project TODO list are on [GitHub](https://github.com/scsa20/Twitch-Chat-Translator-Bot).
+Full documentation, troubleshooting, and the project TODO list are on [GitHub](https://github.com/faizal101/Twitch-Chat-Translator-Bot).
 
 ## What you need
 
@@ -152,5 +152,4 @@ Version 2.0 replaces Twitch IRC with EventSub and the Chat API. Set `TWITCH_CLIE
 
 ## Links
 
-- Source, full docs, TODO list, and contributing: [github.com/scsa20/Twitch-Chat-Translator-Bot](https://github.com/scsa20/Twitch-Chat-Translator-Bot)
-- Original project by [faizal101](https://github.com/faizal101/Twitch-Chat-Translator-Bot)
+- Source, full docs, TODO list, and contributing: [github.com/faizal101/Twitch-Chat-Translator-Bot](https://github.com/faizal101/Twitch-Chat-Translator-Bot)

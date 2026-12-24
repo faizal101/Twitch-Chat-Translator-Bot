@@ -4,8 +4,6 @@
 
 A Twitch chat bot that reads chat in your channel(s), detects the language of each message, and posts a translation when it isn't in the language you want. It's handy for streams with an international or bilingual audience.
 
-> Based on the original project by [faizal101](https://github.com/faizal101/Twitch-Chat-Translator-Bot).
-
 **What it looks like in chat:**
 
 ```text
@@ -120,7 +118,7 @@ Machine translation isn't perfect, and it probably won't be for a long time. It 
 You need **Node.js 24 or newer** and **Yarn 1** (`npm install -g yarn@1.22.22` if you don't have it).
 
 ```bash
-git clone https://github.com/scsa20/Twitch-Chat-Translator-Bot.git
+git clone https://github.com/faizal101/Twitch-Chat-Translator-Bot.git
 cd Twitch-Chat-Translator-Bot
 yarn install
 cp .env.sample .env     # then open .env and fill in your values
