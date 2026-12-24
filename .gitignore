@@ -108,6 +108,9 @@ dist
 # Stores VSCode versions used for testing VSCode extensions
 .vscode-test
 
+# Local VS Code workspace settings
+.vscode/settings.json
+
 # yarn v2
 .yarn/cache
 .yarn/unplugged
@@ -116,11 +119,14 @@ dist
 .pnp.*
 
 # TypeScript compiled files
-*.js
+src/**/*.js
+!tests/**/*.js
+!scripts/**/*.js
 
 # Config folder
 .config/
 config/
+data/
 
 # Package-lock
 package-lock.json
