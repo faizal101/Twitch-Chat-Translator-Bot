@@ -17,10 +17,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26 LTS
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
+
+      - name: Install dependencies, build, and run tests
+        run: |
+          yarn --version || npm install -g yarn@1.22.22
+          yarn install --frozen-lockfile
+          yarn build
+          yarn test
 
       - name: Read package version
         id: package_version

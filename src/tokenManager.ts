@@ -1,34 +1,43 @@
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import crypto from 'crypto';
-import { CONFIG_DIR } from './config.js';
+import type { AccessToken } from '@twurple/auth';
+import { CONFIG_DIR, ensureConfigDir } from './config.js';
 import { loadBotConfig, saveBotConfig } from './botConfigStore.js';
 
+export const REQUIRED_TWITCH_SCOPES = ['user:read:chat', 'user:write:chat'] as const;
+
 const ENCRYPTION_KEY_FILE = join(CONFIG_DIR, 'encryption-key.txt');
+const LEGACY_TOKEN_FILE = join(CONFIG_DIR, 'oauth-token.json');
+
+export interface StoredToken extends AccessToken {
+  accessToken: string;
+  refreshToken: string | null;
+  scope: string[];
+  expiresIn: number | null;
+  obtainmentTimestamp: number;
+}
 
 function getEncryptionKey(): Buffer {
   let key: string;
   if (process.env.ENCRYPTION_KEY) {
-    key = process.env.ENCRYPTION_KEY;
+    key = process.env.ENCRYPTION_KEY.trim();
+  } else if (existsSync(ENCRYPTION_KEY_FILE)) {
+    key = readFileSync(ENCRYPTION_KEY_FILE, 'utf-8').trim();
   } else {
-    if (existsSync(ENCRYPTION_KEY_FILE)) {
-      key = readFileSync(ENCRYPTION_KEY_FILE, 'utf-8').trim();
-    } else {
-      // Generate a new key
-      key = crypto.randomBytes(32).toString('hex');
-      try {
-        writeFileSync(ENCRYPTION_KEY_FILE, key, 'utf-8');
-        console.warn(
-          'Generated new encryption key and saved to config/encryption-key.txt. For security, set ENCRYPTION_KEY environment variable instead.'
-        );
-      } catch (err) {
-        console.error('Failed to save encryption key:', err);
-        throw new Error('Cannot generate or load encryption key');
-      }
+    ensureConfigDir();
+    key = crypto.randomBytes(32).toString('hex');
+    try {
+      writeFileSync(ENCRYPTION_KEY_FILE, key, 'utf-8');
+      console.warn(
+        'Generated new encryption key and saved to config/encryption-key.txt. For security, set ENCRYPTION_KEY environment variable instead.'
+      );
+    } catch (err) {
+      console.error('Failed to save encryption key:', err);
+      throw new Error('Cannot generate or load encryption key');
     }
   }
 
-  // Ensure key is 32 bytes
   const keyBuffer = Buffer.from(key, 'hex');
   if (keyBuffer.length !== 32) {
     throw new Error('Encryption key must be 32 bytes (64 hex characters)');
@@ -36,17 +45,17 @@ function getEncryptionKey(): Buffer {
   return keyBuffer;
 }
 
-function encrypt(text: string): string {
+export function encrypt(text: string): string {
   const key = getEncryptionKey();
   const iv = crypto.randomBytes(16);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   let encrypted = cipher.update(text, 'utf8', 'hex');
   encrypted += cipher.final('hex');
   const authTag = cipher.getAuthTag();
-  return iv.toString('hex') + ':' + encrypted + ':' + authTag.toString('hex');
+  return `${iv.toString('hex')}:${encrypted}:${authTag.toString('hex')}`;
 }
 
-function decrypt(encryptedText: string): string {
+export function decrypt(encryptedText: string): string {
   const key = getEncryptionKey();
   const parts = encryptedText.split(':');
   if (parts.length !== 3) {
@@ -63,31 +72,90 @@ function decrypt(encryptedText: string): string {
   return decrypted;
 }
 
-interface StoredToken {
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: number;
+export function toBearerAccessToken(accessToken: string): string {
+  const trimmed = accessToken.trim();
+  return trimmed.startsWith('oauth:') ? trimmed.slice('oauth:'.length) : trimmed;
 }
 
-export type { StoredToken };
+export function hasRequiredScopes(
+  grantedScopes: readonly string[],
+  requiredScopes: readonly string[] = REQUIRED_TWITCH_SCOPES
+): boolean {
+  const normalized = new Set(grantedScopes.map((s) => s.trim().toLowerCase()));
+  return requiredScopes.every((req) => normalized.has(req.toLowerCase()));
+}
 
-const TOKEN_FILE = join(CONFIG_DIR, 'oauth-token.json');
+export function normalizeStoredToken(raw: unknown, now = Date.now()): StoredToken | null {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.accessToken !== 'string' || obj.accessToken.trim().length === 0) {
+    return null;
+  }
+
+  const accessToken = toBearerAccessToken(obj.accessToken);
+  const refreshToken =
+    typeof obj.refreshToken === 'string' && obj.refreshToken.trim().length > 0
+      ? obj.refreshToken.trim()
+      : null;
+
+  const scope = Array.isArray(obj.scope)
+    ? obj.scope.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
+
+  if (typeof obj.obtainmentTimestamp === 'number' && Number.isFinite(obj.obtainmentTimestamp)) {
+    const expiresIn =
+      obj.expiresIn === null
+        ? null
+        : typeof obj.expiresIn === 'number' && Number.isFinite(obj.expiresIn)
+          ? Math.max(0, Math.floor(obj.expiresIn))
+          : 0;
+
+    return {
+      accessToken,
+      refreshToken,
+      scope,
+      expiresIn,
+      obtainmentTimestamp: obj.obtainmentTimestamp
+    };
+  }
+
+  // Legacy v1 format: { accessToken, refreshToken, expiresAt }
+  if (typeof obj.expiresAt === 'number' && Number.isFinite(obj.expiresAt)) {
+    const remainingSeconds = Math.max(0, Math.floor((obj.expiresAt - now) / 1000));
+    return {
+      accessToken,
+      refreshToken,
+      scope,
+      expiresIn: remainingSeconds,
+      obtainmentTimestamp: now
+    };
+  }
+
+  return {
+    accessToken,
+    refreshToken,
+    scope,
+    expiresIn: 0,
+    obtainmentTimestamp: now
+  };
+}
 
 export function loadStoredToken(): StoredToken | null {
   try {
-    if (existsSync(TOKEN_FILE)) {
-      const encryptedData = readFileSync(TOKEN_FILE, 'utf-8');
-      const decryptedData = decrypt(encryptedData);
-      return JSON.parse(decryptedData) as StoredToken;
+    const botCfg = loadBotConfig();
+    const encryptedFromConfig = botCfg?.oauth_token_encrypted;
+    if (typeof encryptedFromConfig === 'string' && encryptedFromConfig.length > 0) {
+      const decrypted = decrypt(encryptedFromConfig);
+      return normalizeStoredToken(JSON.parse(decrypted));
     }
 
-    // fallback to bot_config.json
-    const botCfg = loadBotConfig();
-    const encrypted = botCfg && botCfg.oauth_token_encrypted;
-    if (encrypted) {
-      const decrypted = decrypt(encrypted);
-      return JSON.parse(decrypted) as StoredToken;
+    if (existsSync(LEGACY_TOKEN_FILE)) {
+      const encryptedLegacy = readFileSync(LEGACY_TOKEN_FILE, 'utf-8');
+      const decrypted = decrypt(encryptedLegacy);
+      return normalizeStoredToken(JSON.parse(decrypted));
     }
+
     return null;
   } catch (err) {
     console.warn('Failed to load stored token:', err);
@@ -95,96 +163,24 @@ export function loadStoredToken(): StoredToken | null {
   }
 }
 
-export function saveToken(
-  accessToken: string,
-  refreshToken: string,
-  expiresIn: number
-): void {
-  const expiresAt = Date.now() + expiresIn * 1000;
-  const token: StoredToken = { accessToken, refreshToken, expiresAt };
+export function saveToken(tokenData: AccessToken): void {
+  const normalized: StoredToken = {
+    accessToken: toBearerAccessToken(tokenData.accessToken),
+    refreshToken: tokenData.refreshToken ?? null,
+    scope: Array.isArray(tokenData.scope) ? [...tokenData.scope] : [],
+    expiresIn: tokenData.expiresIn ?? null,
+    obtainmentTimestamp: tokenData.obtainmentTimestamp ?? Date.now()
+  };
+
   try {
-    const jsonData = JSON.stringify(token, null, 2);
+    ensureConfigDir();
+    const jsonData = JSON.stringify(normalized, null, 2);
     const encryptedData = encrypt(jsonData);
-    writeFileSync(TOKEN_FILE, encryptedData, 'utf-8');
-    try {
-      const botCfg = loadBotConfig();
-      botCfg.oauth_token_encrypted = encryptedData;
-      saveBotConfig(botCfg);
-    } catch (e) {
-      /* ignore */
-    }
-    console.log('Token saved securely to config directory.');
+    const botCfg = loadBotConfig();
+    botCfg.oauth_token_encrypted = encryptedData;
+    saveBotConfig(botCfg);
+    console.log('OAuth token saved securely to bot_config.json.');
   } catch (err) {
     console.warn('Failed to save token:', err);
   }
-}
-
-export function isTokenExpired(token: StoredToken): boolean {
-  // Consider token expired if it will expire within the next 5 minutes
-  const buffer = 5 * 60 * 1000;
-  return Date.now() >= token.expiresAt - buffer;
-}
-
-export async function refreshToken(
-  clientId: string,
-  clientSecret: string,
-  refreshToken: string
-): Promise<StoredToken> {
-  try {
-    const response = await fetch('https://id.twitch.tv/oauth2/token', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded'
-      },
-      body: new URLSearchParams({
-        client_id: clientId,
-        client_secret: clientSecret,
-        grant_type: 'refresh_token',
-        refresh_token: refreshToken
-      })
-    });
-
-    if (!response.ok) {
-      const bodyText = await response.text();
-      throw new Error(`Refresh token request failed: ${response.status} ${response.statusText} ${bodyText}`);
-    }
-
-    const data = await response.json();
-    const newAccessToken = data?.access_token;
-    const newRefreshToken = data?.refresh_token || refreshToken;
-    const expiresIn = data?.expires_in || 3600;
-
-    if (!newAccessToken) {
-      throw new Error('No access token in refresh response');
-    }
-
-    const token: StoredToken = {
-      accessToken: newAccessToken,
-      refreshToken: newRefreshToken,
-      expiresAt: Date.now() + expiresIn * 1000
-    };
-
-    saveToken(newAccessToken, newRefreshToken, expiresIn);
-    console.log('Token refreshed successfully.');
-    return token;
-  } catch (err) {
-    console.error('Failed to refresh token:', err);
-    throw err;
-  }
-}
-
-export function getAccessToken(token: StoredToken): string {
-  return token.accessToken.startsWith('oauth:')
-    ? token.accessToken
-    : `oauth:${token.accessToken}`;
-}
-
-export function getApiAccessToken(token: StoredToken): string {
-  return toBearerAccessToken(token.accessToken);
-}
-
-export function toBearerAccessToken(accessToken: string): string {
-  return accessToken.startsWith('oauth:')
-    ? accessToken.slice('oauth:'.length)
-    : accessToken;
 }

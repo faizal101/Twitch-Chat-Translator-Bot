@@ -1,30 +1,30 @@
 import http from 'http';
 import https from 'https';
 import fs from 'fs';
+import { exchangeCode, type AccessToken } from '@twurple/auth';
 import { requireEnv } from './env.js';
-
-export interface OAuthTokenData {
-  accessToken: string;
-  refreshToken: string;
-  expiresIn: number;
-}
+import { REQUIRED_TWITCH_SCOPES } from './tokenManager.js';
 
 const TWITCH_AUTH_URL = 'https://id.twitch.tv/oauth2/authorize';
-const TWITCH_TOKEN_URL = 'https://id.twitch.tv/oauth2/token';
+const AUTH_TIMEOUT_MS = 5 * 60 * 1000;
 
-function buildAuthorizeUrl(clientId: string, redirectUri: string, state: string): string {
-  const scopes = ['chat:read', 'chat:edit', 'whispers:read', 'whispers:edit'];
+export function buildAuthorizeUrl(
+  clientId: string,
+  redirectUri: string,
+  state: string,
+  scopes: readonly string[] = REQUIRED_TWITCH_SCOPES
+): string {
   return `${TWITCH_AUTH_URL}?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(
     redirectUri
   )}&response_type=code&scope=${encodeURIComponent(scopes.join(' '))}&state=${encodeURIComponent(state)}`;
 }
 
-function buildRedirectUri(useHttps: boolean): string {
+export function buildRedirectUri(useHttps: boolean): string {
   const protocol = useHttps ? 'https' : 'http';
   return process.env.TWITCH_OAUTH_REDIRECT_URI || `${protocol}://localhost:3000/auth/callback`;
 }
 
-export async function getOAuthTokenViaFlow(): Promise<OAuthTokenData> {
+export async function getOAuthTokenViaFlow(): Promise<AccessToken> {
   const clientId = requireEnv('TWITCH_CLIENT_ID');
   const clientSecret = requireEnv('TWITCH_CLIENT_SECRET');
   const certPath = process.env.TWITCH_OAUTH_CERT_PATH;
@@ -33,10 +33,20 @@ export async function getOAuthTokenViaFlow(): Promise<OAuthTokenData> {
   const redirectUri = buildRedirectUri(useHttps);
   const state = `${Math.random().toString(36).slice(2)}_${Date.now()}`;
 
-  console.log('Open this URL in your browser to authorize your bot:');
+  console.log('Open this URL in your browser (logged into the bot account) to authorize Twitch EventSub & Helix chat:');
   console.log(buildAuthorizeUrl(clientId, redirectUri, state));
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      server.close();
+      fn();
+    };
+
     const requestHandler = async (req: http.IncomingMessage, res: http.ServerResponse) => {
       if (!req.url) {
         res.writeHead(404);
@@ -63,43 +73,14 @@ export async function getOAuthTokenViaFlow(): Promise<OAuthTokenData> {
       }
 
       try {
-        const tokenResponse = await fetch(TWITCH_TOKEN_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded'
-          },
-          body: new URLSearchParams({
-            client_id: clientId,
-            client_secret: clientSecret,
-            code,
-            grant_type: 'authorization_code',
-            redirect_uri: redirectUri
-          })
-        });
-
-        if (!tokenResponse.ok) {
-          const bodyText = await tokenResponse.text();
-          throw new Error(`OAuth token request failed: ${tokenResponse.status} ${tokenResponse.statusText} ${bodyText}`);
-        }
-
-        const tokenData = await tokenResponse.json();
-        const accessToken = tokenData?.access_token;
-        const refreshToken = tokenData?.refresh_token;
-        const expiresIn = tokenData?.expires_in || 3600;
-
-        if (!accessToken || !refreshToken) {
-          throw new Error('No access or refresh token in response');
-        }
-
+        const tokenData = await exchangeCode(clientId, clientSecret, code, redirectUri);
         res.writeHead(200, { 'Content-Type': 'text/html' });
         res.end('<h1>Authorization complete</h1><p>You may close this window and return to your terminal.</p>');
-        server.close();
-        resolve({ accessToken, refreshToken, expiresIn });
+        finish(() => resolve(tokenData));
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'text/plain' });
         res.end('Failed to exchange code for token.');
-        server.close();
-        reject(err);
+        finish(() => reject(err));
       }
     };
 
@@ -117,9 +98,8 @@ export async function getOAuthTokenViaFlow(): Promise<OAuthTokenData> {
       console.log(`Waiting for Twitch auth callback at ${redirectUri} ...`);
     });
 
-    setTimeout(() => {
-      reject(new Error('OAuth authorization timed out after 2 minutes.'));
-      server.close();
-    }, 120000);
+    const timeoutId = setTimeout(() => {
+      finish(() => reject(new Error('OAuth authorization timed out after 5 minutes.')));
+    }, AUTH_TIMEOUT_MS);
   });
 }

@@ -1,4 +1,13 @@
-import type tmi from 'tmi.js';
+import type { ChatSender, SendChatOptions } from './twitch/types.js';
+
+interface AzureDetectItem {
+  language?: string;
+}
+
+interface AzureTranslateItem {
+  detectedLanguage?: { language?: string };
+  translations?: Array<{ text?: string }>;
+}
 
 const endpoint = 'https://api.cognitive.microsofttranslator.com';
 
@@ -17,19 +26,18 @@ export async function detectLanguage(message: string): Promise<string> {
     throw new Error(`Detect request failed: ${response.status} ${response.statusText} ${bodyText}`);
   }
 
-  const data = await response.json();
-  return data[0]?.language;
+  const data = (await response.json()) as AzureDetectItem[];
+  return data[0]?.language ?? '';
 }
 
 export async function translateMessage(
-  client: tmi.Client,
+  sender: ChatSender,
   message: string,
-  target: string,
-  translateTo: string
+  channelName: string,
+  translateTo: string,
+  options?: SendChatOptions
 ): Promise<void> {
-  const response = await fetch(`${endpoint}/translate?api-version=3.0&to=${encodeURIComponent(
-    translateTo
-  )}`, {
+  const response = await fetch(`${endpoint}/translate?api-version=3.0&to=${encodeURIComponent(translateTo)}`, {
     method: 'POST',
     headers: {
       'Ocp-Apim-Subscription-Key': process.env.AZURE_SUB_KEY ?? '',
@@ -43,12 +51,12 @@ export async function translateMessage(
     throw new Error(`Translate request failed: ${response.status} ${response.statusText} ${bodyText}`);
   }
 
-  const data = await response.json();
+  const data = (await response.json()) as AzureTranslateItem[];
 
   const translatedText = data[0]?.translations?.[0]?.text;
   const detectedLang = data[0]?.detectedLanguage?.language;
 
-  if (message === translatedText) return;
+  if (!translatedText || message === translatedText) return;
 
-  await client.say(target, `/me [${detectedLang}->${translateTo}]: ${translatedText}`);
+  await sender.say(channelName, `/me [${detectedLang}->${translateTo}]: ${translatedText}`, options);
 }

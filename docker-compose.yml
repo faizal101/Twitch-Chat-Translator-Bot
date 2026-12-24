@@ -1,4 +1,3 @@
-version: '3.8'
 services:
   twitch-translator-bot:
     image: scsa20/twitch-chat-translator-bot:latest
@@ -10,15 +9,17 @@ services:
       - BOT_USERNAME=${BOT_USERNAME}
       - CHANNEL_NAME=${CHANNEL_NAME}
       - PRIMARY_LANG=${PRIMARY_LANG}
+      - SECONDARY_LANG=${SECONDARY_LANG}
       - AZURE_SUB_KEY=${AZURE_SUB_KEY}
-      - TWITCH_OAUTH=${TWITCH_OAUTH}
-      # Optional / OAuth flow
-      - TWITCH_OAUTH_FLOW=${TWITCH_OAUTH_FLOW}
+      # Twitch EventSub & Helix auth (TWITCH_CLIENT_ID is always required)
       - TWITCH_CLIENT_ID=${TWITCH_CLIENT_ID}
+      - TWITCH_OAUTH_FLOW=${TWITCH_OAUTH_FLOW}
       - TWITCH_CLIENT_SECRET=${TWITCH_CLIENT_SECRET}
       - TWITCH_OAUTH_REDIRECT_URI=${TWITCH_OAUTH_REDIRECT_URI}
       - TWITCH_OAUTH_CERT_PATH=${TWITCH_OAUTH_CERT_PATH}
       - TWITCH_OAUTH_KEY_PATH=${TWITCH_OAUTH_KEY_PATH}
+      # Static token fallback (only used when TWITCH_OAUTH_FLOW is false)
+      - TWITCH_OAUTH=${TWITCH_OAUTH}
       # Optional encryption key (64 hex chars)
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
       # Optional ignore-list settings

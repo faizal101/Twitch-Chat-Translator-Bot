@@ -1,20 +1,26 @@
-import tmi from 'tmi.js';
 import dotenv from 'dotenv';
+import { ApiClient } from '@twurple/api';
 import { ensureConfigDir } from './config.js';
 import { migrateConfigIfNeeded } from './migrator.js';
-import { initializeIgnoreSets, handleIgnoreCommand, handleLanguageCommand, isIgnoreMessage, isLanguageCommand, normalizeCommandTyping } from './commandHandler.js';
+import {
+  initializeIgnoreSets,
+  handleIgnoreCommand,
+  handleLanguageCommand,
+  isIgnoreMessage,
+  isLanguageCommand,
+  normalizeCommandTyping,
+  type IgnoreSet
+} from './commandHandler.js';
 import { initializeLanguageConfigs, removeEmotes, processMessage } from './messageProcessor.js';
 import { type ChannelConfig } from './channelConfig.js';
-import { getOAuthTokenViaFlow } from './authFlow.js';
 import { requireEnv } from './env.js';
 import { EmoteService } from './emoteService.js';
-import {
-  loadStoredToken,
-  saveToken,
-  isTokenExpired,
-  refreshToken as refreshStoredToken,
-  getAccessToken
-} from './tokenManager.js';
+import { isBroadcasterUser, isPrivilegedUser } from './utils.js';
+import { initializeTwitchAuth } from './twitch/auth.js';
+import { resolveTwitchIdentities } from './twitch/identity.js';
+import { HelixChatSender } from './twitch/chatSender.js';
+import { TwitchEventSubChatListener } from './twitch/chatListener.js';
+import type { ChatMessage, ChatSender } from './twitch/types.js';
 
 dotenv.config();
 
@@ -33,183 +39,100 @@ const BUILT_IN_IGNORED_BOT_USERS = new Set([
   'frostytools'
 ]);
 
-let perChannelIgnoreSets: Map<string, any> = new Map();
+let perChannelIgnoreSets: Map<string, IgnoreSet> = new Map();
 let perChannelLanguages: Map<string, ChannelConfig> = new Map();
-let botUsername: string;
-let channels: string[] = [];
-let client: tmi.Client;
-let tokenRefreshInterval: NodeJS.Timeout | null = null;
 let emoteService: EmoteService | null = null;
+let chatListener: TwitchEventSubChatListener | null = null;
+let chatSender: ChatSender | null = null;
 
-async function main() {
+async function main(): Promise<void> {
   ensureConfigDir();
   await migrateConfigIfNeeded();
 
-  botUsername = requireEnv('BOT_USERNAME');
+  const botUsername = requireEnv('BOT_USERNAME');
   const channelInput = process.env.CHANNEL_NAME || botUsername;
-  channels = channelInput
+  const requestedChannels = channelInput
     .split(/[,\s]+/)
-    .map((c) => c.trim().toLowerCase())
+    .map((c) => c.trim().replace(/^#/, '').toLowerCase())
     .filter((c) => c.length > 0);
-  perChannelIgnoreSets = initializeIgnoreSets(channels);
-  perChannelLanguages = initializeLanguageConfigs(channels);
 
-  startBot().catch((err) => {
-    console.error('Failed to start bot:', err.message || err);
-    process.exit(1);
-  });
-}
+  const { authProvider, tokenUserId } = await initializeTwitchAuth();
+  const apiClient = new ApiClient({ authProvider });
 
-main();
+  const identities = await resolveTwitchIdentities(apiClient, tokenUserId, botUsername, requestedChannels);
+  const resolvedChannels = Array.from(identities.channelsByLogin.keys());
 
-async function startBot() {
-const useOAuthFlow = ['1', 'true', 'yes'].includes((process.env.TWITCH_OAUTH_FLOW || '').toLowerCase());
-const envOAuth = process.env.TWITCH_OAUTH;
+  perChannelIgnoreSets = initializeIgnoreSets(resolvedChannels);
+  perChannelLanguages = initializeLanguageConfigs(resolvedChannels);
 
-async function getOrRefreshToken(): Promise<string> {
-  if (useOAuthFlow) {
-    const clientId = requireEnv('TWITCH_CLIENT_ID');
-    const clientSecret = requireEnv('TWITCH_CLIENT_SECRET');
+  emoteService = new EmoteService();
+  await emoteService.start(
+    Array.from(identities.channelsByLogin.values()).map((broadcaster) => ({
+      channel: broadcaster.login,
+      broadcasterId: broadcaster.id,
+      config: perChannelLanguages.get(broadcaster.login)?.emoteProviders
+    }))
+  );
 
-    const storedToken = loadStoredToken();
-    if (storedToken) {
-      if (!isTokenExpired(storedToken)) {
-        console.log('Using stored OAuth token.');
-        return getAccessToken(storedToken);
-      }
-
-      try {
-        console.log('Stored token expired, refreshing...');
-        const refreshed = await refreshStoredToken(clientId, clientSecret, storedToken.refreshToken);
-        return getAccessToken(refreshed);
-      } catch (err) {
-        console.warn('Failed to refresh token, requesting new authorization...', err);
-      }
-    }
-
-    const tokenData = await getOAuthTokenViaFlow();
-    saveToken(tokenData.accessToken, tokenData.refreshToken, tokenData.expiresIn);
-    return getAccessToken({
-      accessToken: tokenData.accessToken,
-      refreshToken: tokenData.refreshToken,
-      expiresAt: 0
-    });
-  }
-
-  if (!envOAuth) {
-    throw new Error('Twitch auth is required. Set TWITCH_OAUTH or enable TWITCH_OAUTH_FLOW=true');
-  }
-  return envOAuth.startsWith('oauth:') ? envOAuth : `oauth:${envOAuth}`;
-}
-
-function setupAutoTokenRefresh(): void {
-  if (!useOAuthFlow) return;
-
-  tokenRefreshInterval = setInterval(async () => {
-    try {
-      const storedToken = loadStoredToken();
-      if (!storedToken) return;
-
-      if (isTokenExpired(storedToken)) {
-        const clientId = requireEnv('TWITCH_CLIENT_ID');
-        const clientSecret = requireEnv('TWITCH_CLIENT_SECRET');
-        console.log('Auto-refreshing expired token...');
-        await refreshStoredToken(clientId, clientSecret, storedToken.refreshToken);
-        console.log('Token auto-refreshed successfully.');
-      }
-    } catch (err) {
-      console.error('Auto-refresh failed:', err);
-    }
-  }, 30 * 60 * 1000);
-}
-
-async function createClientAndConnect() {
-  const formattedToken = await getOrRefreshToken();
-
-  const twitchClientId = process.env.TWITCH_CLIENT_ID;
-  if (twitchClientId) {
-    emoteService = new EmoteService({
-      clientId: twitchClientId,
-      accessToken: formattedToken
-    });
-
-    await emoteService.start(
-      channels.map((channel) => ({
-        channel,
-        config: perChannelLanguages.get(channel)?.emoteProviders
-      }))
-    );
-  } else {
-    console.warn('TWITCH_CLIENT_ID is not set; external emote providers are disabled.');
-  }
-
-  client = new tmi.Client({
-    identity: {
-      username: botUsername,
-      password: formattedToken
-    },
-    channels
+  chatSender = new HelixChatSender(apiClient, identities);
+  chatListener = new TwitchEventSubChatListener({
+    apiClient,
+    identities,
+    onMessage: onChatMessage
   });
 
-  client.on('connected', onConnectedHandler);
-  client.on('message', onMessageHandler);
-
-  await client.connect();
-  console.log(`Bot connected as '${botUsername}' to ${channels.length} channel(s): ${channels.join(', ')}`);
-
-  setupAutoTokenRefresh();
-
-  return client;
+  chatListener.start();
+  console.log(
+    `Bot connected as '${identities.bot.login}' to ${resolvedChannels.length} channel(s): ${resolvedChannels.map((c) => `#${c}`).join(', ')}`
+  );
 }
 
-function onConnectedHandler(addr: string, port: number) {
-  console.log(`* Connected to ${addr}:${port}`);
-}
+async function onChatMessage(msg: ChatMessage): Promise<void> {
+  if (!chatSender) return;
 
-async function onMessageHandler(target: string, context: any, msg: string, self: boolean) {
-  if (self) return;
-
-  const channelName = target.toLowerCase().startsWith('#') ? target.slice(1) : target.toLowerCase();
+  const channelName = msg.channelName;
   const ignoreSet = perChannelIgnoreSets.get(channelName) || new Set<string>();
-  const langConfig = perChannelLanguages.get(channelName)!;
+  const langConfig = perChannelLanguages.get(channelName);
+  if (!langConfig) return;
 
-  let message = normalizeCommandTyping(msg.trim());
-  const isBroadcaster = Boolean(context?.badges?.broadcaster);
-  const usernameLower = String(context?.username ?? '').toLowerCase();
-  const isPrivileged = Boolean(context?.badges?.broadcaster || context?.mod || context?.['user-type'] === 'mod');
+  const normalizedRaw = normalizeCommandTyping(msg.rawText.trim());
+  const isBroadcaster = isBroadcasterUser(msg.badges);
+  const isPrivileged = isPrivilegedUser(msg.badges);
+  const usernameLower = msg.chatterLogin;
 
-  if (isIgnoreMessage(message)) {
+  if (isIgnoreMessage(normalizedRaw)) {
     if (!isPrivileged) return;
-    handleIgnoreCommand(client, target, channelName, message, ignoreSet);
+    await handleIgnoreCommand(chatSender, channelName, normalizedRaw, ignoreSet);
     return;
   }
 
-  if (isLanguageCommand(message)) {
+  if (isLanguageCommand(normalizedRaw)) {
     if (!isPrivileged) return;
-    if (handleLanguageCommand(client, target, channelName, message, perChannelLanguages, langConfig)) return;
+    if (await handleLanguageCommand(chatSender, channelName, normalizedRaw, perChannelLanguages, langConfig)) {
+      return;
+    }
   }
-
-  message = removeEmotes(message, context, emoteService?.getChannelEmotes(channelName)).trim();
 
   if (ignoreSet.has(usernameLower) || BUILT_IN_IGNORED_BOT_USERS.has(usernameLower)) return;
-  if (isBroadcaster || message.length <= 7) return;
+  if (isBroadcaster) return;
 
-  await processMessage(client, target, message, channelName, usernameLower, isBroadcaster, ignoreSet, langConfig, context);
+  const cleanedMessage = removeEmotes(msg.fragments, emoteService?.getChannelEmotes(channelName));
+  if (cleanedMessage.length <= 7) return;
+
+  await processMessage(chatSender, cleanedMessage, channelName, isBroadcaster, ignoreSet, langConfig);
 }
 
-  await createClientAndConnect().catch((err) => {
-    console.error('Failed to start bot:', err.message || err);
-    process.exit(1);
-  });
-
-}
-
-process.on('SIGINT', () => {
-  console.log('\nShutting down...');
-  if (tokenRefreshInterval) {
-    clearInterval(tokenRefreshInterval);
-  }
+function shutdown(signal: string): void {
+  console.log(`\nReceived ${signal}, shutting down...`);
+  chatListener?.stop();
   emoteService?.stop();
   process.exit(0);
-});
+}
 
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+main().catch((err) => {
+  console.error('Failed to start bot:', err?.message || err);
+  process.exit(1);
+});

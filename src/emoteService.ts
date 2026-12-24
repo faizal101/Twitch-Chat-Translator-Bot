@@ -1,48 +1,38 @@
-import { DEFAULT_EMOTE_PROVIDER_CONFIG, normalizeEmoteProviderConfig, type EmoteProviderConfig } from './channelConfig.js';
-import { toBearerAccessToken } from './tokenManager.js';
-
-type ProviderName = 'twitch' | 'sevenTv' | 'bttv' | 'ffz';
-
-interface BroadcasterIdentity {
-  id: string;
-  login: string;
-}
-
-interface EmoteServiceOptions {
-  clientId?: string;
-  accessToken?: string;
-}
+import {
+  DEFAULT_EMOTE_PROVIDER_CONFIG,
+  normalizeEmoteProviderConfig,
+  type EmoteProviderConfig
+} from './channelConfig.js';
 
 interface ProviderResult {
   emotes: string[];
   error?: string;
 }
 
+export interface EmoteChannelRegistration {
+  channel: string;
+  broadcasterId: string;
+  config?: EmoteProviderConfig | null;
+}
+
 const EMPTY_EMOTES = new Set<string>();
 const MIN_REFRESH_MINUTES = 5;
 
 export class EmoteService {
-  private readonly accessToken?: string;
-  private readonly clientId?: string;
-  private readonly broadcasterByChannel = new Map<string, BroadcasterIdentity>();
+  private readonly broadcasterIdByChannel = new Map<string, string>();
   private readonly emotesByChannel = new Map<string, Set<string>>();
   private readonly lastRefreshAtByChannel = new Map<string, number>();
   private readonly providerConfigByChannel = new Map<string, EmoteProviderConfig>();
-  private globalTwitchEmotes: Set<string> | null = null;
-  private globalTwitchLastRefreshAt = 0;
   private refreshTimer: NodeJS.Timeout | null = null;
 
-  constructor(options: EmoteServiceOptions) {
-    this.clientId = options.clientId;
-    this.accessToken = options.accessToken ? toBearerAccessToken(options.accessToken) : undefined;
-  }
-
-  async start(channels: Array<{ channel: string; config?: EmoteProviderConfig | null }>): Promise<void> {
-    for (const { channel, config } of channels) {
-      this.providerConfigByChannel.set(channel, normalizeEmoteProviderConfig(config ?? undefined));
+  async start(channels: EmoteChannelRegistration[]): Promise<void> {
+    for (const { channel, broadcasterId, config } of channels) {
+      const normalizedChannel = channel.toLowerCase();
+      this.broadcasterIdByChannel.set(normalizedChannel, broadcasterId);
+      this.providerConfigByChannel.set(normalizedChannel, normalizeEmoteProviderConfig(config ?? undefined));
     }
 
-    await Promise.all(channels.map(({ channel }) => this.refreshChannel(channel)));
+    await Promise.all(channels.map(({ channel }) => this.refreshChannel(channel.toLowerCase())));
     this.startRefreshTimer();
   }
 
@@ -54,7 +44,7 @@ export class EmoteService {
   }
 
   getChannelEmotes(channel: string): ReadonlySet<string> {
-    return this.emotesByChannel.get(channel) ?? EMPTY_EMOTES;
+    return this.emotesByChannel.get(channel.toLowerCase()) ?? EMPTY_EMOTES;
   }
 
   private startRefreshTimer(): void {
@@ -65,12 +55,17 @@ export class EmoteService {
 
     const refreshMinutes = Math.max(
       MIN_REFRESH_MINUTES,
-      Math.min(...configs.map((config) => config.refreshIntervalMinutes ?? DEFAULT_EMOTE_PROVIDER_CONFIG.refreshIntervalMinutes))
+      Math.min(
+        ...configs.map(
+          (config) => config.refreshIntervalMinutes ?? DEFAULT_EMOTE_PROVIDER_CONFIG.refreshIntervalMinutes
+        )
+      )
     );
 
     this.refreshTimer = setInterval(() => {
       void this.refreshDueChannels();
     }, refreshMinutes * 60 * 1000);
+    this.refreshTimer.unref?.();
   }
 
   private async refreshDueChannels(): Promise<void> {
@@ -79,10 +74,13 @@ export class EmoteService {
 
     for (const [channel, config] of this.providerConfigByChannel.entries()) {
       const lastRefresh = this.lastRefreshAtByChannel.get(channel) ?? 0;
-      const intervalMs = Math.max(
-        MIN_REFRESH_MINUTES,
-        config.refreshIntervalMinutes ?? DEFAULT_EMOTE_PROVIDER_CONFIG.refreshIntervalMinutes
-      ) * 60 * 1000;
+      const intervalMs =
+        Math.max(
+          MIN_REFRESH_MINUTES,
+          config.refreshIntervalMinutes ?? DEFAULT_EMOTE_PROVIDER_CONFIG.refreshIntervalMinutes
+        ) *
+        60 *
+        1000;
 
       if (now - lastRefresh >= intervalMs) {
         dueChannels.push(channel);
@@ -94,14 +92,14 @@ export class EmoteService {
 
   private async refreshChannel(channel: string): Promise<void> {
     const config = this.providerConfigByChannel.get(channel) ?? DEFAULT_EMOTE_PROVIDER_CONFIG;
+    const broadcasterId = this.broadcasterIdByChannel.get(channel) ?? null;
     const merged = new Set<string>();
 
-    const broadcaster = await this.getBroadcasterIdentity(channel);
-
+    // Native Twitch emotes (global, subscriber, follower, cheermotes) are already identified
+    // on each EventSub chat event via message fragments, so only external providers need polling.
     const providerResults = await Promise.all([
-      config.twitch ? this.fetchTwitchEmotes(channel, broadcaster, config) : Promise.resolve<ProviderResult>({ emotes: [] }),
-      config.sevenTv ? this.fetchSevenTvEmotes(channel, broadcaster) : Promise.resolve<ProviderResult>({ emotes: [] }),
-      config.bttv ? this.fetchBttvEmotes(channel, broadcaster) : Promise.resolve<ProviderResult>({ emotes: [] }),
+      config.sevenTv ? this.fetchSevenTvEmotes(channel, broadcasterId) : Promise.resolve<ProviderResult>({ emotes: [] }),
+      config.bttv ? this.fetchBttvEmotes(channel, broadcasterId) : Promise.resolve<ProviderResult>({ emotes: [] }),
       config.ffz ? this.fetchFfzEmotes(channel) : Promise.resolve<ProviderResult>({ emotes: [] })
     ]);
 
@@ -121,112 +119,13 @@ export class EmoteService {
     this.lastRefreshAtByChannel.set(channel, Date.now());
   }
 
-  private async getBroadcasterIdentity(channel: string): Promise<BroadcasterIdentity | null> {
-    const cached = this.broadcasterByChannel.get(channel);
-    if (cached) return cached;
-
-    if (!this.clientId || !this.accessToken) {
-      return null;
-    }
-
-    try {
-      const response = await fetch(`https://api.twitch.tv/helix/users?login=${encodeURIComponent(channel)}`, {
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          'Client-Id': this.clientId
-        }
-      });
-
-      if (!response.ok) {
-        const bodyText = await response.text();
-        throw new Error(`Twitch user lookup failed: ${response.status} ${response.statusText} ${bodyText}`);
-      }
-
-      const data = await response.json();
-      const user = Array.isArray(data?.data) ? data.data[0] : null;
-
-      if (!user?.id || !user?.login) {
-        return null;
-      }
-
-      const broadcaster = { id: String(user.id), login: String(user.login).toLowerCase() };
-      this.broadcasterByChannel.set(channel, broadcaster);
-      return broadcaster;
-    } catch (err) {
-      console.warn(`Failed to resolve broadcaster identity for ${channel}:`, err);
-      return null;
-    }
-  }
-
-  private async fetchTwitchEmotes(
-    channel: string,
-    broadcaster: BroadcasterIdentity | null,
-    config: EmoteProviderConfig
-  ): Promise<ProviderResult> {
-    if (!this.clientId || !this.accessToken || !broadcaster) {
-      return { emotes: [], error: `twitch provider unavailable for ${channel} (missing credentials or broadcaster id)` };
-    }
-
-    try {
-      const [channelResponse, globalEmotes] = await Promise.all([
-        fetch(`https://api.twitch.tv/helix/chat/emotes?broadcaster_id=${encodeURIComponent(broadcaster.id)}`, {
-          headers: {
-            Authorization: `Bearer ${this.accessToken}`,
-            'Client-Id': this.clientId
-          }
-        }),
-        this.getGlobalTwitchEmotes(config)
-      ]);
-
-      if (!channelResponse.ok) {
-        const bodyText = await channelResponse.text();
-        throw new Error(`channel emotes request failed: ${channelResponse.status} ${channelResponse.statusText} ${bodyText}`);
-      }
-
-      const channelData = await channelResponse.json();
-      const channelEmotes = collectNamedItems(channelData?.data, 'name');
-
-      return { emotes: [...globalEmotes, ...channelEmotes] };
-    } catch (err) {
-      return { emotes: [], error: `twitch provider failed for ${channel}: ${stringifyError(err)}` };
-    }
-  }
-
-  private async getGlobalTwitchEmotes(config: EmoteProviderConfig): Promise<Set<string>> {
-    const refreshMinutes = Math.max(
-      MIN_REFRESH_MINUTES,
-      config.refreshIntervalMinutes ?? DEFAULT_EMOTE_PROVIDER_CONFIG.refreshIntervalMinutes
-    );
-    const refreshMs = refreshMinutes * 60 * 1000;
-    if (this.globalTwitchEmotes && Date.now() - this.globalTwitchLastRefreshAt < refreshMs) {
-      return this.globalTwitchEmotes;
-    }
-
-    const response = await fetch('https://api.twitch.tv/helix/chat/emotes/global', {
-      headers: {
-        Authorization: `Bearer ${this.accessToken}`,
-        'Client-Id': this.clientId ?? ''
-      }
-    });
-
-    if (!response.ok) {
-      const bodyText = await response.text();
-      throw new Error(`global emotes request failed: ${response.status} ${response.statusText} ${bodyText}`);
-    }
-
-    const data = await response.json();
-    this.globalTwitchEmotes = new Set(collectNamedItems(data?.data, 'name'));
-    this.globalTwitchLastRefreshAt = Date.now();
-    return this.globalTwitchEmotes;
-  }
-
-  private async fetchSevenTvEmotes(channel: string, broadcaster: BroadcasterIdentity | null): Promise<ProviderResult> {
-    if (!broadcaster) {
+  private async fetchSevenTvEmotes(channel: string, broadcasterId: string | null): Promise<ProviderResult> {
+    if (!broadcasterId) {
       return { emotes: [], error: `7TV provider unavailable for ${channel} (missing broadcaster id)` };
     }
 
     try {
-      const response = await fetch(`https://7tv.io/v3/users/twitch/${encodeURIComponent(broadcaster.id)}`);
+      const response = await fetch(`https://7tv.io/v3/users/twitch/${encodeURIComponent(broadcasterId)}`);
       if (response.status === 404) {
         return { emotes: [] };
       }
@@ -235,7 +134,7 @@ export class EmoteService {
         throw new Error(`${response.status} ${response.statusText} ${bodyText}`);
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as { emote_set?: { emotes?: unknown } };
       const emotes = collectNamedItems(data?.emote_set?.emotes, 'name');
       return { emotes };
     } catch (err) {
@@ -243,13 +142,15 @@ export class EmoteService {
     }
   }
 
-  private async fetchBttvEmotes(channel: string, broadcaster: BroadcasterIdentity | null): Promise<ProviderResult> {
-    if (!broadcaster) {
+  private async fetchBttvEmotes(channel: string, broadcasterId: string | null): Promise<ProviderResult> {
+    if (!broadcasterId) {
       return { emotes: [], error: `BTTV provider unavailable for ${channel} (missing broadcaster id)` };
     }
 
     try {
-      const response = await fetch(`https://api.betterttv.net/3/cached/users/twitch/${encodeURIComponent(broadcaster.id)}`);
+      const response = await fetch(
+        `https://api.betterttv.net/3/cached/users/twitch/${encodeURIComponent(broadcasterId)}`
+      );
       if (response.status === 404) {
         return { emotes: [] };
       }
@@ -258,7 +159,7 @@ export class EmoteService {
         throw new Error(`${response.status} ${response.statusText} ${bodyText}`);
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as { channelEmotes?: unknown; sharedEmotes?: unknown };
       const channelEmotes = collectNamedItems(data?.channelEmotes, 'code');
       const sharedEmotes = collectNamedItems(data?.sharedEmotes, 'code');
       return { emotes: [...channelEmotes, ...sharedEmotes] };
@@ -278,7 +179,7 @@ export class EmoteService {
         throw new Error(`${response.status} ${response.statusText} ${bodyText}`);
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as { sets?: Record<string, { emoticons?: unknown }> };
       const emotes: string[] = [];
       const sets = data?.sets;
 

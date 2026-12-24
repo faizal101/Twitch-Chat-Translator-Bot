@@ -1,50 +1,39 @@
 # Twitch Chat Translator Bot
 
-A lightweight Twitch chat bot that joins your channel, translates chat messages, and can ignore specific users with commands like `!ignore add`, `!ignore remove`, and `!ignore list`.
+A lightweight Twitch chat bot running on **Node.js 26 LTS** that listens to chat via **Twitch EventSub WebSockets**, translates messages with Azure Translator, and sends translations via the **Twitch Helix Chat API**.
 
-## Quick start
+## Quick start (v2.0+)
 
-The bot needs a Twitch account, a Twitch OAuth token (or OAuth flow), an Azure Translator key, and a target language.
+Version 2.0 uses Twitch EventSub (`channel.chat.message`) and Helix (`POST /helix/chat/messages`), requiring OAuth scopes **`user:read:chat`** and **`user:write:chat`**.
 
 ### Required environment variables
 
-- `BOT_USERNAME` — the Twitch username of the bot account.
-- `CHANNEL_NAME` — the Twitch channel(s) to join. You can provide multiple channels separated by spaces or commas.
-- `TWITCH_OAUTH` — the bot account OAuth token (for example `oauth:yourtoken`). Not required if you use the OAuth flow below.
-- `AZURE_SUB_KEY` — your Azure Translator resource key.
-- `PRIMARY_LANG` — the language code to translate to (for example `en`, `ja`, `ko`, or `zh-Hans`).
+- `BOT_USERNAME` — Twitch username of the bot account.
+- `CHANNEL_NAME` — Twitch channel(s) to join (space or comma separated).
+- `TWITCH_CLIENT_ID` — Twitch application Client ID from the [Twitch Developer Console](https://dev.twitch.tv/console).
+- `AZURE_SUB_KEY` — Azure Translator resource key.
+- `PRIMARY_LANG` — Target language code (for example `en`, `ja`, `ko`, or `zh-Hans`).
 
-### Optional environment variables
+### Authentication variables (choose OAuth flow or static token)
 
-- `TWITCH_OAUTH_FLOW=true` — use the built-in OAuth browser flow instead of providing `TWITCH_OAUTH` directly.
-- `TWITCH_CLIENT_ID` — required when `TWITCH_OAUTH_FLOW=true`.
-- `TWITCH_CLIENT_SECRET` — required when `TWITCH_OAUTH_FLOW=true`.
-- `ENCRYPTION_KEY` — optional 64-character hex key for encrypting stored OAuth tokens.
-- `SECONDARY_LANG` — optional second target language for bilingual chat setups.
-- `TWITCH_OAUTH_REDIRECT_URI` — optional redirect URI for OAuth flow.
-- `TWITCH_OAUTH_CERT_PATH` and `TWITCH_OAUTH_KEY_PATH` — optional HTTPS certificate/key paths for local development.
+- `TWITCH_OAUTH_FLOW=true` *(recommended)* — Enables the built-in OAuth browser flow and automatic background token refresh.
+- `TWITCH_CLIENT_SECRET` — Required when `TWITCH_OAUTH_FLOW=true`.
+- `TWITCH_OAUTH_REDIRECT_URI` — Optional OAuth callback URL (defaults to `http://localhost:3000/auth/callback`).
+- `TWITCH_OAUTH_CERT_PATH` and `TWITCH_OAUTH_KEY_PATH` — Optional HTTPS cert/key paths for callback server.
+- `TWITCH_OAUTH` — Static User Access Token fallback (`user:read:chat` + `user:write:chat` scopes) if not using `TWITCH_OAUTH_FLOW=true`. Static tokens do not auto-refresh.
 
-## Run with Docker
+### Optional variables
 
-### Simple example
+- `ENCRYPTION_KEY` — 64-character hex key for AES-256-GCM token encryption in `bot_config.json`.
+- `SECONDARY_LANG` — Optional second target language for bilingual chat setups.
+- `IGNORE_USERS` — Optional comma-separated list of usernames to ignore across all channels.
 
-```bash
-docker run -d --name twitch-chat-translator-bot \
-  -e BOT_USERNAME=your_bot_username \
-  -e CHANNEL_NAME=your_channel \
-  -e TWITCH_OAUTH=oauth:your_token \
-  -e AZURE_SUB_KEY=your_azure_key \
-  -e PRIMARY_LANG=en \
-  -v "$(pwd)/data:/data" \
-  scsa20/twitch-chat-translator-bot:latest
-```
-
-### Using the built-in OAuth flow
-
-If you do not already have a Twitch OAuth token, you can use the OAuth browser flow instead:
+## Run with Docker (Recommended OAuth Flow)
 
 ```bash
 docker run -d --name twitch-chat-translator-bot \
+  --restart unless-stopped \
+  -p 3000:3000 \
   -e BOT_USERNAME=your_bot_username \
   -e CHANNEL_NAME=your_channel \
   -e TWITCH_OAUTH_FLOW=true \
@@ -56,41 +45,24 @@ docker run -d --name twitch-chat-translator-bot \
   scsa20/twitch-chat-translator-bot:latest
 ```
 
-The bot will open an authorization flow on first run if needed.
+On first startup (or when upgrading from v1.x IRC tokens), check `docker logs twitch-chat-translator-bot` and open the printed Twitch authorization URL while logged into your bot account. Tokens are encrypted in `/data/bot_config.json` and refreshed automatically.
 
 ## Persistent data
 
-Mount a volume or bind mount at `/data` so the bot can keep its ignore lists and token data between restarts:
+Mount `/data` so channel settings, ignore lists, and encrypted OAuth tokens persist across container restarts:
 
 ```bash
 -v "$(pwd)/data:/data"
 ```
 
-## How to use the bot
+## Chat commands (broadcaster & moderators only)
 
-Once the bot is running in your channel, you can manage the ignore list with chat commands:
-
-- `!ignore add username` — add a user to the current channel's ignore list
-- `!ignore remove username` — remove a user from the current channel's ignore list
-- `!ignore list` — list the ignored users for the current channel
-
-Only broadcasters and moderators can use these commands.
-
-New commands (broadcaster & moderators only):
-
-```
+```text
+!ignore add <username>    # Add a user to the current channel's ignore list
+!ignore remove <username> # Remove a user from the current channel's ignore list
+!ignore list              # List ignored users for the current channel
 !setprimlang <lang>       # Set primary language for this channel (aliases: !setprim, !setprimary)
 !setseclang <lang|off>    # Set secondary language or 'off' to disable (aliases: !setsec, !setsecondary)
 !getlangs                 # Show current language settings for this channel (aliases: !getlang, !langs, !languages)
 !translate <on|off>       # Enable or disable translations for this channel (aliases: !translations)
 ```
-
-Configuration storage:
-- Per-channel languages and ignore lists are now centralized in `config/bot_config.json`.
-- On first startup the bot will automatically migrate legacy files (`oauth-token.json`, `channels.json`, `ignore-users-*.json`) into `config/bot_config.json` and rename originals with a `.migrated` suffix.
-
-## Notes
-
-- The bot translates messages automatically after it joins the channel.
-- For best results, use the language code that matches the audience you want to support.
-- If you are using the OAuth flow, keep the mounted `/data` volume so the saved token can be reused.

@@ -59,9 +59,17 @@ export function initializeChannelConfigs(channels: string[], defaults: { primary
 
   for (const channel of channels) {
     const storedCfg = stored[channel] || {};
+    const upper = channel.toUpperCase();
+    const envPrimary = process.env[`PRIMARY_LANG_${upper}`];
+    const envSecondary = process.env[`SECONDARY_LANG_${upper}`];
     const cfg: ChannelConfig = {
-      primary: storedCfg.primary || defaults.primary,
-      secondary: typeof storedCfg.secondary !== 'undefined' ? storedCfg.secondary : defaults.secondary,
+      primary: storedCfg.primary || envPrimary || defaults.primary,
+      secondary:
+        typeof storedCfg.secondary !== 'undefined'
+          ? storedCfg.secondary
+          : typeof envSecondary !== 'undefined'
+            ? envSecondary
+            : defaults.secondary,
       translateEnabled: typeof storedCfg.translateEnabled === 'boolean' ? storedCfg.translateEnabled : true,
       emoteProviders: normalizeEmoteProviderConfig(storedCfg.emoteProviders)
     };

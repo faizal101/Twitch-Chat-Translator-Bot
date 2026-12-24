@@ -119,7 +119,9 @@ dist
 .pnp.*
 
 # TypeScript compiled files
-*.js
+src/**/*.js
+!tests/**/*.js
+!scripts/**/*.js
 
 # Config folder
 .config/
