@@ -28,4 +28,6 @@ services:
       - ./config:/app/config
       - ./data:/data
     ports:
-      - 3000:3000 # only needed for oauth flow callback
+      # Only needed for the one-time OAuth login. Bound to localhost so it isn't exposed to the network;
+      # use "3000:3000" instead if a reverse proxy on another machine must reach it.
+      - 127.0.0.1:3000:3000

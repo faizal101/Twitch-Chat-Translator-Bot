@@ -1,9 +1,9 @@
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import crypto from 'crypto';
 import type { AccessToken } from '@twurple/auth';
 import { CONFIG_DIR, ensureConfigDir } from './config.js';
-import { loadBotConfig, saveBotConfig } from './botConfigStore.js';
+import { loadBotConfig, restrictFilePermissions, saveBotConfig, writePrivateFile } from './botConfigStore.js';
 
 export const REQUIRED_TWITCH_SCOPES = ['user:read:chat', 'user:write:chat'] as const;
 
@@ -23,12 +23,13 @@ function getEncryptionKey(): Buffer {
   if (process.env.ENCRYPTION_KEY) {
     key = process.env.ENCRYPTION_KEY.trim();
   } else if (existsSync(ENCRYPTION_KEY_FILE)) {
+    restrictFilePermissions(ENCRYPTION_KEY_FILE);
     key = readFileSync(ENCRYPTION_KEY_FILE, 'utf-8').trim();
   } else {
     ensureConfigDir();
     key = crypto.randomBytes(32).toString('hex');
     try {
-      writeFileSync(ENCRYPTION_KEY_FILE, key, 'utf-8');
+      writePrivateFile(ENCRYPTION_KEY_FILE, key);
       console.warn(
         'Generated new encryption key and saved to config/encryption-key.txt. For security, set ENCRYPTION_KEY environment variable instead.'
       );

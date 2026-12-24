@@ -50,7 +50,7 @@ services:
     volumes:
       - ./data:/data
     ports:
-      - 3000:3000 # only used for the one-time Twitch login
+      - 127.0.0.1:3000:3000 # only used for the one-time Twitch login
 ```
 
 Start it and watch the logs:
@@ -65,7 +65,7 @@ docker compose logs -f
 ```bash
 docker run -d --name twitch-chat-translator-bot \
   --restart unless-stopped \
-  -p 3000:3000 \
+  -p 127.0.0.1:3000:3000 \
   -e BOT_USERNAME=your_bot_account \
   -e CHANNEL_NAME=channel1,channel2 \
   -e TWITCH_CLIENT_ID=your_twitch_client_id \
@@ -90,7 +90,7 @@ Bot connected as 'your_bot_account' to 2 channel(s): #channel1, #channel2
 
 The login is saved encrypted and refreshed automatically, so you won't be asked again.
 
-> **Bot on a remote server?** The login page runs on port 3000 of the machine running the bot. From your own computer, open a tunnel first: `ssh -L 3000:localhost:3000 user@your-server`. Or put the bot behind a reverse proxy and set `TWITCH_OAUTH_REDIRECT_URI` to your public address (and add the same address to your Twitch application).
+> **Bot on a remote server?** The login page runs on port 3000 of the machine running the bot. From your own computer, open a tunnel first: `ssh -L 3000:localhost:3000 user@your-server`. Or put the bot behind a reverse proxy and set `TWITCH_OAUTH_REDIRECT_URI` to your public address (and add the same address to your Twitch application). The examples bind port 3000 to `127.0.0.1` so it isn't exposed to your network; if the proxy runs on another machine, publish it as `3000:3000` instead.
 
 > **Keep the `/data` volume.** It holds your encrypted login, per-channel languages, and ignore lists.
 

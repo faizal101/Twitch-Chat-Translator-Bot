@@ -87,7 +87,7 @@ Machine translation isn't perfect, and it probably won't be for a long time. It 
        volumes:
          - ./data:/data
        ports:
-         - 3000:3000 # only used for the one-time Twitch login
+         - 127.0.0.1:3000:3000 # only used for the one-time Twitch login
    ```
 
    ```bash
@@ -197,7 +197,7 @@ The login page opens on **port 3000** of the machine running the bot.
   ssh -L 3000:localhost:3000 user@your-server
   ```
 
-- **Behind a reverse proxy (Cloudflare, nginx, and so on):** forward your public address to port 3000, make sure the proxy sends `X-Forwarded-Proto` and `X-Forwarded-Host`, then set your public address as the redirect URI in **both** `.env` and the Twitch console:
+- **Behind a reverse proxy (Cloudflare, nginx, and so on):** forward your public address to port 3000, then set your public address as the redirect URI in **both** `.env` and the Twitch console. If the proxy runs on a different machine than the bot, change the port line in `docker-compose.yml` from `127.0.0.1:3000:3000` to `3000:3000` so the proxy can reach it.
 
   ```env
   TWITCH_OAUTH_REDIRECT_URI=https://bot.example.com/auth/callback

@@ -126,6 +126,7 @@ src/**/*.js
 # Config folder
 .config/
 config/
+data/
 
 # Package-lock
 package-lock.json

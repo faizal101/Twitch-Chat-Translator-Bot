@@ -1,8 +1,22 @@
-import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, chmodSync } from 'fs';
 import { join } from 'path';
 import { CONFIG_DIR } from './config.js';
 
 const BOT_CONFIG_PATH = join(CONFIG_DIR, 'bot_config.json');
+const PRIVATE_FILE_MODE = 0o600;
+
+export function writePrivateFile(path: string, contents: string): void {
+  writeFileSync(path, contents, { encoding: 'utf-8', mode: PRIVATE_FILE_MODE });
+  restrictFilePermissions(path);
+}
+
+export function restrictFilePermissions(path: string): void {
+  try {
+    chmodSync(path, PRIVATE_FILE_MODE);
+  } catch {
+    // Some mounts (e.g. Windows or SMB volumes) don't support POSIX permissions.
+  }
+}
 
 export function loadBotConfig(): any {
   try {
@@ -17,7 +31,7 @@ export function loadBotConfig(): any {
 
 export function saveBotConfig(obj: any): void {
   try {
-    writeFileSync(BOT_CONFIG_PATH, JSON.stringify(obj, null, 2), 'utf-8');
+    writePrivateFile(BOT_CONFIG_PATH, JSON.stringify(obj, null, 2));
   } catch (err) {
     console.warn('Failed to save bot config:', err);
   }
