@@ -1,0 +1,33 @@
+services:
+  twitch-translator-bot:
+    image: scsa20/twitch-chat-translator-bot:latest
+    container_name: twitch-translator-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - BOT_USERNAME=${BOT_USERNAME}
+      - CHANNEL_NAME=${CHANNEL_NAME}
+      - PRIMARY_LANG=${PRIMARY_LANG}
+      - SECONDARY_LANG=${SECONDARY_LANG}
+      - AZURE_SUB_KEY=${AZURE_SUB_KEY}
+      # Twitch EventSub & Helix auth (TWITCH_CLIENT_ID is always required)
+      - TWITCH_CLIENT_ID=${TWITCH_CLIENT_ID}
+      - TWITCH_OAUTH_FLOW=${TWITCH_OAUTH_FLOW}
+      - TWITCH_CLIENT_SECRET=${TWITCH_CLIENT_SECRET}
+      - TWITCH_OAUTH_REDIRECT_URI=${TWITCH_OAUTH_REDIRECT_URI}
+      - TWITCH_OAUTH_CERT_PATH=${TWITCH_OAUTH_CERT_PATH}
+      - TWITCH_OAUTH_KEY_PATH=${TWITCH_OAUTH_KEY_PATH}
+      # Static token fallback (only used when TWITCH_OAUTH_FLOW is false)
+      - TWITCH_OAUTH=${TWITCH_OAUTH}
+      # Optional encryption key (64 hex chars)
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      # Optional ignore-list settings
+      - IGNORE_USERS=${IGNORE_USERS}
+    volumes:
+      - ./config:/app/config
+      - ./data:/data
+    ports:
+      # Only needed for the one-time OAuth login. Bound to localhost so it isn't exposed to the network;
+      # use "3000:3000" instead if a reverse proxy on another machine must reach it.
+      - 127.0.0.1:3000:3000

@@ -5,12 +5,36 @@ export function normalizeUsername(u: string): string | null {
   return v;
 }
 
-export function isPrivilegedUser(context: any): boolean {
-  const badges = context?.badges ?? {};
-  const hasBroadcasterBadge = Boolean(badges.broadcaster || badges.broadcaster === '1');
-  const hasModBadge = Boolean(badges.moderator || badges.mod || badges.moderator === '1' || badges.mod === '1');
-  const isModFlag = Boolean(context?.mod);
-  const isUserTypeMod = context?.['user-type'] === 'mod';
+export function isBroadcasterUser(
+  badgesOrHolder: Record<string, string> | { badges?: Record<string, string> | null } | null | undefined
+): boolean {
+  const badges = extractBadges(badgesOrHolder);
+  if (!badges) return false;
+  return Object.prototype.hasOwnProperty.call(badges, 'broadcaster') && Boolean(badges.broadcaster);
+}
 
-  return hasBroadcasterBadge || hasModBadge || isModFlag || isUserTypeMod;
+export function isPrivilegedUser(
+  badgesOrHolder: Record<string, string> | { badges?: Record<string, string> | null } | null | undefined
+): boolean {
+  const badges = extractBadges(badgesOrHolder);
+  if (!badges) return false;
+
+  return (
+    (Object.prototype.hasOwnProperty.call(badges, 'broadcaster') && Boolean(badges.broadcaster)) ||
+    (Object.prototype.hasOwnProperty.call(badges, 'moderator') && Boolean(badges.moderator)) ||
+    (Object.prototype.hasOwnProperty.call(badges, 'lead_moderator') && Boolean(badges.lead_moderator)) ||
+    (Object.prototype.hasOwnProperty.call(badges, 'mod') && Boolean(badges.mod))
+  );
+}
+
+function extractBadges(
+  badgesOrHolder: Record<string, string> | { badges?: Record<string, string> | null } | null | undefined
+): Record<string, string> | null {
+  if (!badgesOrHolder || typeof badgesOrHolder !== 'object') return null;
+
+  if ('badges' in badgesOrHolder && badgesOrHolder.badges && typeof badgesOrHolder.badges === 'object') {
+    return badgesOrHolder.badges as Record<string, string>;
+  }
+
+  return badgesOrHolder as Record<string, string>;
 }
